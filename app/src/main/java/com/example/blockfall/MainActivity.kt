@@ -24,6 +24,7 @@ import android.widget.CheckBox
 import android.widget.RadioGroup
 import android.widget.RadioButton
 import android.widget.ScrollView
+import android.widget.ProgressBar
 
 class MainActivity : Activity() {
     private val game = Game()
@@ -45,6 +46,7 @@ class MainActivity : Activity() {
     private var hasSession = false
     private var highScore = 0
     private var specialButton: Button? = null
+    private var energyBar: ProgressBar? = null
     private var specialDialog: AlertDialog? = null
     private val specialSounds = mutableMapOf<Shape,Int>()
     private fun bestKey(mode: GameMode) = if (mode == GameMode.CLASSIC) "highScore" else "arcadeBest"
@@ -177,8 +179,14 @@ class MainActivity : Activity() {
         addControl(lower,"↓  DOWN","Soft drop",true) { game.step(manual=true) }
         addControl(lower,"⇊  DROP","Hard drop",false) { game.hardDrop() }
         root.addView(lower,LinearLayout.LayoutParams(-1,dp(61)))
-        specialButton=null
+        specialButton=null; energyBar=null
         if (game.mode==GameMode.ARCADE) {
+            energyBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+                max=Game.ENERGY_COST
+                progressTintList=ColorStateList.valueOf(Color.WHITE)
+                progressBackgroundTintList=ColorStateList.valueOf(Color.DKGRAY)
+            }
+            root.addView(energyBar,LinearLayout.LayoutParams(-1,dp(7)).apply { setMargins(dp(2),dp(2),dp(2),0) })
             specialButton=Button(this).apply {
                 styleButton(this); textSize=13f
                 setOnClickListener { if (running && game.specialReady) showSpecialChoice() }
@@ -189,6 +197,7 @@ class MainActivity : Activity() {
         setContentView(root)
     }
     private fun updateSpecialButton() {
+        energyBar?.progress=game.energy.coerceAtMost(Game.ENERGY_COST)
         specialButton?.apply {
             isEnabled=game.specialReady
             alpha=if (isEnabled) 1f else .65f
@@ -275,7 +284,7 @@ class MainActivity : Activity() {
             if (haptics) board.performHapticFeedback(if (lock.rows.isNotEmpty() || lock.dropDistance>0)
                 HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)
         }
-        val sound = if (event != GameEvent.GAME_OVER && lock?.piece?.shape?.special == true)
+        val sound = if (event != GameEvent.GAME_OVER && lock != null && lock.piece.shape.special)
             specialSounds[lock.piece.shape] ?: sounds[event] else sounds[event]
         if (soundEnabled && sound != null && !(automatic && event == GameEvent.MOVE)) {
             val pitch = if (event == GameEvent.CLEAR) 1f + .12f*((lock?.rows?.size ?: 1).coerceIn(1,4)-1) else 1f

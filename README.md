@@ -6,6 +6,9 @@ Download the debug APK artifact from a successful [Android APK workflow](https:/
 ## Controls
 Left/right and down repeat when held. Rotate turns clockwise. Hold swaps one piece per lock. Drop instantly locks at the ghost position. The pause button opens a resume/main-menu dialog. The gear opens settings and pauses gameplay. Held-button repeat speed can be adjusted.
 
+## Arcade mode
+Classic retains the normal seven-piece bag and scoring. Arcade earns one energy per completed line; spend ten energy to select one of three rotating special offers. The selected piece comes next without consuming the ordinary queue. Unspent energy carries over (up to 100). A reward can be held like any other piece. Bomb removes a 3×3 area, Drill removes cells below its marked square, Lightning deletes its marked row, Gravity settles unsupported individual cells and clears waves with increasing score multipliers, Single fills tiny gaps, and Multiplier leaves a marked square that doubles the clear batch containing it. Destruction alone does not count as a completed line. Each power has a marked block and unique audio cue; gravity waves flash in succession. Arcade and Classic have separate best scores and share the single saved-game slot. Existing version-1 saves load as Classic.
+
 ## Mechanics
 Three-piece preview, seven-piece bag, ghost landing, 500 ms lock delay with at most 15 movement/rotation resets, clockwise SRS wall/floor kicks, hard-drop scoring and line clears.
 

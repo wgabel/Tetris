@@ -61,7 +61,7 @@ class Game(private val random: Random = Random.Default) {
     var energy = 0; private set
     var pendingSpecial: Shape? = null; private set
     val specialChoices: List<Shape> get() {
-        val start = (lines / ENERGY_COST - 1).coerceAtLeast(0) % Shape.specials.size
+        val start = ((lines - energy).coerceAtLeast(0) / ENERGY_COST) % Shape.specials.size
         return List(3) { Shape.specials[(start * 3 + it) % Shape.specials.size] }
     }
     val specialReady: Boolean get() = mode == GameMode.ARCADE && !gameOver && energy >= ENERGY_COST && pendingSpecial == null
@@ -266,24 +266,25 @@ class Game(private val random: Random = Random.Default) {
         val waves = mutableListOf<List<Int>>()
         var multiplied = false
         var chain = 1
-        do {
-            if (locked.shape == Shape.GRAVITY) settleColumns()
+        while (true) {
             val bonus = (0 until HEIGHT).any { y -> board[y].all { it } && multipliers[y].any { it } }
             val removed = clearRows()
-            if (removed.isEmpty()) break
-            waves.add(removed)
-            var count = removed.size
-            var points = 0
-            while (count > 0) {
-                val batch = minOf(count,4)
-                points += intArrayOf(0,100,300,500,800)[batch]; count -= batch
+            if (removed.isNotEmpty()) {
+                waves.add(removed)
+                var count = removed.size
+                var points = 0
+                while (count > 0) {
+                    val batch = minOf(count,4)
+                    points += intArrayOf(0,100,300,500,800)[batch]; count -= batch
+                }
+                score += points * level * chain * (if (bonus) 2 else 1)
+                multiplied = multiplied || bonus
+                lines += removed.size
+                if (mode == GameMode.ARCADE) energy = (energy + removed.size).coerceAtMost(100)
+                chain++
             }
-            score += points * level * chain * if (bonus) 2 else 1
-            multiplied = multiplied || bonus
-            lines += removed.size
-            if (mode == GameMode.ARCADE) energy = (energy + removed.size).coerceAtMost(100)
-            chain++
-        } while (locked.shape == Shape.GRAVITY)
+            if (locked.shape != Shape.GRAVITY || !fallUnsupportedOneCell()) break
+        }
         val removed = waves.flatten()
         lastLock = LockResult(locked,removed,dropDistance,destroyed,waves,multiplied)
         canHold = true
@@ -312,15 +313,19 @@ class Game(private val random: Random = Random.Default) {
         return destroyed
     }
 
-    private fun settleColumns() {
-        for (x in 0 until WIDTH) {
-            var write=HEIGHT-1
-            for (read in HEIGHT-1 downTo 0) if (board[read][x]) {
-                val marked=multipliers[read][x]
-                board[write][x]=true; multipliers[write][x]=marked; write--
+    /** Bottom-up pass moves each unsupported cell at most one step, preserving markers.
+     * Each pass either lowers blocks or ends, and clears reduce the total number of blocks.
+     */
+    private fun fallUnsupportedOneCell(): Boolean {
+        var changed=false
+        for (y in HEIGHT-2 downTo 0) for (x in 0 until WIDTH) {
+            if (board[y][x] && !board[y+1][x]) {
+                board[y+1][x]=true; board[y][x]=false
+                multipliers[y+1][x]=multipliers[y][x]; multipliers[y][x]=false
+                changed=true
             }
-            while (write>=0) { board[write][x]=false; multipliers[write][x]=false; write-- }
         }
+        return changed
     }
 
     private fun clearRows(): List<Int> {

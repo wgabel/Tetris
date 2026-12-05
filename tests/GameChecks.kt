@@ -7,7 +7,7 @@ fun main() {
     for (shape in Shape.values()) {
         val piece = Piece(shape,3,0)
         var rotated = piece
-        repeat(4) { rotated = rotated.rotated(); check(rotated.cells.toSet().size == 4) }
+        repeat(4) { rotated = rotated.rotated(); check(rotated.cells.toSet().size == shape.cells.size) }
         check(rotated.cells.toSet() == piece.cells.toSet())
         check(rotated.orientation == 0)
     }
@@ -125,5 +125,75 @@ fun main() {
     check(GameSave.decode("1|" + "x".repeat(3000)) == null)
     val emptyBag = checkpoint.copy(bag=emptyList())
     check(GameSave.decode(GameSave.encode(emptyBag)) == emptyBag)
+    // Classic must never draw, hold or accept special pieces.
+    val classic=Game(Random(6))
+    check(!classic.chooseSpecial(Shape.BOMB))
+    repeat(35) {
+        if (classic.gameOver) classic.reset(GameMode.CLASSIC)
+        check(!classic.active.shape.special && classic.nextPieces.none { it.special })
+        classic.hardDrop()
+    }
+    val arcade=Game(Random(8))
+    arcade.reset(GameMode.ARCADE)
+    fun fixture(shape: Shape, rows: Map<Int,Int> = emptyMap(), x: Int = 3, orientation: Int = 0,
+                marks: Map<Int,Int> = emptyMap(), energy: Int = 0, lines: Int = 0): Game {
+        val result=Game(Random(9))
+        val s=checkNotNull(result.snapshot()).copy(mode=GameMode.ARCADE,shape=shape,x=x,y=0,
+            orientation=orientation,rows=List(20) { rows[it] ?: 0 },
+            multiplierRows=List(20) { marks[it] ?: 0 },energy=energy,lines=lines)
+        check(result.restore(s))
+        return result
+    }
+    val reward=fixture(Shape.T,energy=10,lines=10)
+    val regularNext=reward.next
+    check(reward.specialReady && reward.specialChoices.size==3)
+    check(reward.chooseSpecial(Shape.BOMB) && !reward.specialReady && reward.energy==0)
+    check(reward.next==Shape.BOMB && reward.nextPieces[1]==regularNext)
+    val rewardSave=checkNotNull(reward.snapshot())
+    check(GameSave.decode(GameSave.encode(rewardSave))==rewardSave)
+    check(arcade.restore(rewardSave))
+    arcade.hardDrop()
+    check(arcade.active.shape==Shape.BOMB && arcade.next==regularNext)
+    check(arcade.hold()==GameEvent.HOLD && arcade.heldShape==Shape.BOMB)
+    val energyGame=fixture(Shape.I,mapOf(19 to (1023 xor (15 shl 3))),energy=9,lines=9)
+    energyGame.hardDrop()
+    check(energyGame.lines==10 && energyGame.energy==10 && energyGame.specialReady)
+    val bomb=fixture(Shape.BOMB,mapOf(19 to (1 shl 4)))
+    bomb.hardDrop()
+    check(!bomb.occupied(4,19) && checkNotNull(bomb.lastLock).destroyed.contains(Cell(4,19)))
+    check(bomb.lines==0)
+    val drill=fixture(Shape.DRILL,mapOf(19 to (1 shl 5),18 to (1 shl 5),16 to (1 shl 5)),orientation=1)
+    val drillAnchor=drill.ghost().anchor()
+    drill.hardDrop()
+    check(checkNotNull(drill.lastLock).destroyed.isNotEmpty())
+    check((drillAnchor.y+1 until Game.HEIGHT).none { drill.occupied(drillAnchor.x,it) })
+    val lightning=fixture(Shape.LIGHTNING,mapOf(19 to 1))
+    val targetRow=lightning.ghost().anchor().y
+    lightning.hardDrop()
+    check((0 until Game.WIDTH).none { lightning.occupied(it,targetRow) })
+    check(checkNotNull(lightning.lastLock).destroyed.contains(Cell(0,19)))
+    val single=fixture(Shape.SINGLE,mapOf(19 to (1023 xor (1 shl 3))))
+    single.hardDrop()
+    check(single.lines==1 && single.energy==1)
+    val marker=fixture(Shape.MULTIPLIER)
+    val anchor=marker.ghost().anchor()
+    marker.hardDrop()
+    check(marker.isMultiplier(anchor.x,anchor.y))
+    val markerSave=checkNotNull(marker.snapshot())
+    check(GameSave.decode(GameSave.encode(markerSave))==markerSave)
+    val doubled=fixture(Shape.SINGLE,mapOf(19 to (1023 xor (1 shl 3))),marks=mapOf(19 to 1))
+    val drop=doubled.ghost().y-doubled.active.y
+    doubled.hardDrop()
+    check(doubled.score==drop*2+200 && checkNotNull(doubled.lastLock).multiplied)
+    check(!doubled.isMultiplier(0,19))
+    val gravityArcade=fixture(Shape.GRAVITY,mapOf(19 to 1022,18 to 1021,17 to 2,16 to 1),x=4)
+    gravityArcade.hardDrop()
+    val cascade=checkNotNull(gravityArcade.lastLock)
+    check(cascade.waves.size>=2 && gravityArcade.lines>=2)
+    for (x in 0 until 10) for (y in 0 until 19)
+        check(!gravityArcade.occupied(x,y) || gravityArcade.occupied(x,y+1))
+    check(!classic.restore(rewardSave.copy(mode=GameMode.CLASSIC)))
+    val oldSave=GameSave.encode(checkpoint).split('|').take(15).toMutableList().apply { this[0]="1" }.joinToString("|")
+    check(GameSave.decode(oldSave)==checkpoint)
     println("Game checks passed")
 }
