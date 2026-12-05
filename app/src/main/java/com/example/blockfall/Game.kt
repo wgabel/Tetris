@@ -67,6 +67,41 @@ class Game(private val random: Random = Random.Default) {
         refillQueue()
         spawnFromQueue()
     }
+    /** Checkpoints exclude transient visual events and game-over boards. */
+    fun snapshot(): GameSnapshot? {
+        if (gameOver) return null
+        return GameSnapshot(
+            board.map { row -> row.indices.fold(0) { mask, x -> if (row[x]) mask or (1 shl x) else mask } },
+            active.shape,active.x,active.y,active.orientation,heldShape,canHold,
+            queue.toList(),bag.toList(),score,lines,gravityMs,lockMs,lockResets
+        )
+    }
+
+    /** Validate the entire checkpoint before changing any live state. */
+    fun restore(s: GameSnapshot): Boolean {
+        if (s.rows.size != HEIGHT || s.rows.any { it !in 0 until ((1 shl WIDTH)-1) } ||
+            s.orientation !in 0..3 || (s.shape == Shape.O && s.orientation != 0) ||
+            s.x !in -3..WIDTH || s.y !in -4 until HEIGHT ||
+            s.queue.size != PREVIEW_COUNT || s.bag.size > 7 || s.bag.distinct().size != s.bag.size ||
+            (!s.canHold && s.held == null) || s.score < 0 || s.lines < 0 ||
+            s.lockMs !in 0 until LOCK_DELAY_MS || s.lockResets !in 0..MAX_LOCK_RESETS) return false
+        val delay = (800L - (s.lines / 10) * 65L).coerceAtLeast(90L)
+        if (s.gravityMs !in 0 until delay) return false
+        var piece = Piece(s.shape,s.x,s.y)
+        repeat(s.orientation) { piece = piece.rotated() }
+        if (!piece.absoluteCells().all { c ->
+                c.x in 0 until WIDTH && c.y < HEIGHT &&
+                    (c.y < 0 || (s.rows[c.y] and (1 shl c.x)) == 0)
+            }) return false
+        for (y in 0 until HEIGHT) for (x in 0 until WIDTH)
+            board[y][x] = (s.rows[y] and (1 shl x)) != 0
+        active=piece; pieceId++; heldShape=s.held; canHold=s.canHold
+        queue.clear(); queue.addAll(s.queue); bag.clear(); bag.addAll(s.bag)
+        score=s.score; lines=s.lines; gravityMs=s.gravityMs; lockMs=s.lockMs; lockResets=s.lockResets
+        gameOver=false; lastLock=null
+        return true
+    }
+
     private fun drawShape(): Shape {
         if (bag.isEmpty()) bag.addAll(Shape.values().toList().shuffled(random))
         return bag.removeFirst()
