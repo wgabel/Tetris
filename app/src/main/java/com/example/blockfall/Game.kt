@@ -32,6 +32,8 @@ class Game(private val random: Random = Random.Default) {
     var score = 0; private set
     var lines = 0; private set
     var gameOver = false; private set
+    // Original row coordinates from the most recent gravity or soft-drop step.
+    var clearedRows: List<Int> = emptyList(); private set
     val level: Int get() = 1 + lines / 10
     val fallDelayMs: Long get() = (800L - (level - 1) * 65L).coerceAtLeast(90L)
 
@@ -40,6 +42,7 @@ class Game(private val random: Random = Random.Default) {
         board.forEach { it.fill(false) }
         bag.clear()
         score = 0; lines = 0; gameOver = false
+        clearedRows = emptyList()
         next = drawShape()
         spawn()
     }
@@ -73,6 +76,7 @@ class Game(private val random: Random = Random.Default) {
         return GameEvent.NONE
     }
     fun step(manual: Boolean = false): GameEvent {
+        clearedRows = emptyList()
         if (gameOver) return GameEvent.NONE
         val candidate = active.copy(y = active.y + 1)
         if (fits(candidate)) {
@@ -81,7 +85,8 @@ class Game(private val random: Random = Random.Default) {
             return if (manual) GameEvent.MOVE else GameEvent.NONE
         }
         active.absoluteCells().forEach { board[it.y][it.x] = true }
-        val cleared = clearRows()
+        clearedRows = clearRows()
+        val cleared = clearedRows.size
         score += intArrayOf(0, 100, 300, 500, 800)[cleared] * level
         lines += cleared
         spawn()
@@ -91,16 +96,18 @@ class Game(private val random: Random = Random.Default) {
             else -> GameEvent.LOCK
         }
     }
-    private fun clearRows(): Int {
+    private fun clearRows(): List<Int> {
+        val removed = mutableListOf<Int>()
         var write = HEIGHT - 1
         for (read in HEIGHT - 1 downTo 0) {
             if (!board[read].all { it }) {
                 if (write != read) board[read].copyInto(board[write])
                 write--
+            } else {
+                removed.add(read)
             }
         }
-        val cleared = write + 1
         while (write >= 0) board[write--].fill(false)
-        return cleared
+        return removed.reversed()
     }
 }

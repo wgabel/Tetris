@@ -99,6 +99,9 @@ class MainActivity : Activity() {
     }
     private fun stopHeld() { held?.let { handler.removeCallbacks(it) }; held = null }
     private fun handle(event:GameEvent) {
+        if (event == GameEvent.CLEAR || event == GameEvent.GAME_OVER) {
+            board.animateClearedRows(game.clearedRows)
+        }
         board.invalidate()
         sounds[event]?.let { audio.play(it,.55f,.55f,1,0,1f) }
         if (event == GameEvent.GAME_OVER) {
@@ -106,7 +109,7 @@ class MainActivity : Activity() {
             gameOverDialog = AlertDialog.Builder(this).setTitle("GAME OVER")
                 .setMessage("Score: ${game.score}\nLines: ${game.lines}")
                 .setCancelable(false).setPositiveButton("PLAY AGAIN") { _,_ ->
-                    game.reset(); board.invalidate(); if (running) startGameLoop()
+                    game.reset(); board.clearAnimations(); if (running) startGameLoop()
                 }.show()
         }
     }
