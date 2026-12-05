@@ -102,7 +102,7 @@ class Game(private val random: Random = Random.Default) {
             lockMs = 0
             lockResets++
         }
-        if (!grounded) gravityMs = 0
+        if (wasGrounded && !grounded) gravityMs = 0
         return event
     }
     fun move(dx: Int): GameEvent {
