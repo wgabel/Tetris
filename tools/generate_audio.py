@@ -1,4 +1,4 @@
-"""Generate original game sounds using only Python's standard library."""
+"""Generate original game sounds; ffmpeg encodes the background track."""
 from pathlib import Path
 import math, wave, struct
 RATE=22050
@@ -20,7 +20,14 @@ effect('clear',[(72,.07),(76,.07),(79,.07),(84,.12)])
 effect('gameover',[(76,.13),(72,.13),(67,.13),(60,.25)])
 # Music is authored separately from the short gameplay cues.
 from tracker_music import render_music
-write('music',render_music(RATE))
+# PCM fallback remains available even if a device cannot decode Vorbis.
+write('music_fallback',render_music(RATE))
+import subprocess
+subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y',
+                '-i',str(OUT/'music_fallback.wav'),'-c:a','libvorbis','-q:a','5',
+                str(OUT/'music.ogg')],check=True)
+(OUT/'music.wav').unlink(missing_ok=True)
+
 
 # Short, distinct original cues for the Arcade abilities.
 effect('bomb',[(48,.06),(36,.12),(29,.12)])

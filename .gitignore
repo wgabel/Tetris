@@ -3,3 +3,6 @@
 /local.properties
 **/build/
 /app/src/main/res/raw/*.wav
+
+/app/src/main/res/raw/*.ogg
+/tools/__pycache__/

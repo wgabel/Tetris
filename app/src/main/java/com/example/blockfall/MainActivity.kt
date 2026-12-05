@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.Bundle
 import android.os.Handler
@@ -32,7 +31,7 @@ class MainActivity : Activity() {
     private lateinit var board: GameView
     private lateinit var audio: SoundPool
     private val sounds = mutableMapOf<GameEvent,Int>()
-    private var music: MediaPlayer? = null
+    private lateinit var music: BackgroundMusic
     private var running = false
     private var lastTick = 0L
     private var cascadeWasPlaying=false
@@ -136,6 +135,7 @@ class MainActivity : Activity() {
         menuButton("ARCADE") { confirmNew(GameMode.ARCADE) }
         menuButton("SETTINGS") { showSettings() }
         setContentView(root)
+        syncMusic()
     }
     private fun confirmNew(mode: GameMode) {
         if (hasSession) AlertDialog.Builder(this).setTitle("Start "+mode.name.lowercase()+"?")
@@ -393,6 +393,7 @@ class MainActivity : Activity() {
                         if (screen==Screen.PLAYING) startLoop()
                         else if (screen==Screen.PAUSED) showPause()
                     }
+                    syncMusic()
                 }
                 show()
             }
@@ -413,21 +414,26 @@ class MainActivity : Activity() {
         specialSounds[Shape.GRAVITY]=audio.load(this,R.raw.gravity,1)
         specialSounds[Shape.SINGLE]=audio.load(this,R.raw.single,1)
         specialSounds[Shape.MULTIPLIER]=audio.load(this,R.raw.multiplier,1)
-        music = MediaPlayer.create(this,R.raw.music)?.apply { isLooping = true; setVolume(.24f,.24f) }
+        music = BackgroundMusic(this,attributes)
+    }
+    private fun syncMusic() {
+        if (::music.isInitialized) music.setPlaying(resumed && musicEnabled && !settingsOpen && specialDialog==null &&
+            (screen==Screen.MENU || (screen==Screen.PLAYING && running && !game.gameOver)))
     }
     private fun startLoop() {
         running=true; lastTick=SystemClock.uptimeMillis()
         cascadeWasPlaying=board.isSettling(lastTick)
-        handler.removeCallbacks(tick); handler.postDelayed(tick,16); if (musicEnabled) music?.start()
+        handler.removeCallbacks(tick); handler.postDelayed(tick,16); syncMusic()
     }
     private fun stopLoop() {
-        running=false; stopAllHeld(); handler.removeCallbacks(tick); music?.pause()
+        running=false; stopAllHeld(); handler.removeCallbacks(tick); if (::music.isInitialized) music.setPlaying(false)
     }
     override fun onResume() {
         super.onResume(); resumed=true; audio.autoResume()
         if (game.gameOver && screen==Screen.PAUSED) finishGameOver()
         if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PAUSED) showPause()
         else if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PLAYING) startLoop()
+        syncMusic()
     }
     override fun onPause() {
         resumed=false
@@ -441,6 +447,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         resumed=false; stopLoop(); handler.removeCallbacksAndMessages(null)
         specialDialog?.dismiss(); settingsDialog?.dismiss(); pauseDialog?.dismiss(); gameOverDialog?.dismiss()
-        music?.release(); audio.release(); super.onDestroy()
+        music.release(); audio.release(); super.onDestroy()
     }
 }
