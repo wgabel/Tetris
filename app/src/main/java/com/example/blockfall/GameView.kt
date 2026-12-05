@@ -8,110 +8,192 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
 import kotlin.math.min
+import kotlin.math.sin
 
 class GameView(context: Context, private val game: Game) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
-    private val effects = mutableListOf<LineClearEffect>()
+    private val clears = mutableListOf<LineClearEffect>()
+    private val landings = mutableListOf<LandingEffect>()
+    private var previous: List<Pair<Float,Float>> = emptyList()
+    private var target = game.active.absoluteCells()
+    private var motionStart = 0L
+    var shakeEnabled = true
 
-    fun animateClearedRows(rows: List<Int>) {
-        if (rows.isEmpty()) return
-        effects.add(LineClearEffect(rows.toList(), SystemClock.uptimeMillis()))
-        invalidate()
+    private fun displayed(now: Long): List<Pair<Float,Float>> {
+        val t = ((now - motionStart) / 75f).coerceIn(0f,1f)
+        val eased = 1f - (1f-t)*(1f-t)
+        return target.mapIndexed { i,c ->
+            val start = previous.getOrNull(i) ?: (c.x.toFloat() to c.y.toFloat())
+            (start.first + (c.x-start.first)*eased) to (start.second + (c.y-start.second)*eased)
+        }
     }
 
+    /** Animate changes to one piece; never interpolate between distinct pieces. */
+    fun updatePiece(oldId: Long, oldPiece: Piece) {
+        val now = SystemClock.uptimeMillis()
+        if (game.pieceId != oldId) {
+            target = game.active.absoluteCells()
+            previous = emptyList()
+            motionStart = 0L
+        } else if (oldPiece != game.active) {
+            previous = displayed(now)
+            target = game.active.absoluteCells()
+            motionStart = now
+        }
+        invalidate()
+    }
+    fun animateLock(lock: LockResult) {
+        val now = SystemClock.uptimeMillis()
+        landings.add(LandingEffect(lock,now))
+        if (lock.rows.isNotEmpty()) clears.add(LineClearEffect(lock.rows,now))
+        invalidate()
+    }
     fun clearAnimations() {
-        effects.clear()
+        clears.clear(); landings.clear()
+        target = game.active.absoluteCells()
+        previous = emptyList(); motionStart = 0L
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Color.WHITE)
-        val unit = min(width / 17f, height / 21f)
-        if (unit <= 0f) return
-        val left = (width - 16f * unit) / 2f
-        val top = (height - 20f * unit) / 2f
-        paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(235,235,235)
-        canvas.drawRect(left, top, left + 10 * unit, top + 20 * unit, paint)
-        paint.color = Color.LTGRAY
-        paint.strokeWidth = 1f
-        for (x in 0..10) canvas.drawLine(left+x*unit, top, left+x*unit, top+20*unit, paint)
-        for (y in 0..20) canvas.drawLine(left, top+y*unit, left+10*unit, top+y*unit, paint)
-        for (y in 0 until Game.HEIGHT) for (x in 0 until Game.WIDTH) {
-            if (game.occupied(x,y)) block(canvas,left+x*unit,top+y*unit,unit)
-        }
-        if (!game.gameOver) game.active.absoluteCells().forEach {
-            block(canvas,left+it.x*unit,top+it.y*unit,unit)
-        }
-        drawClearEffects(canvas, left, top, unit)
-        paint.style = Paint.Style.STROKE; paint.color = Color.BLACK; paint.strokeWidth = 2f
-        canvas.drawRect(left,top,left+10*unit,top+20*unit,paint)
-        paint.style = Paint.Style.FILL
-        val side = left+10.7f*unit
-        fun stat(label: String, value: String, y: Float) {
-            paint.color = Color.DKGRAY; paint.textSize = unit*.49f
-            canvas.drawText(label,side,top+y*unit,paint)
-            paint.color = Color.BLACK; paint.textSize = unit*.67f
-            canvas.drawText(value,side,top+(y+1f)*unit,paint)
-        }
-        stat("SCORE",game.score.toString(),1f)
-        stat("LEVEL",game.level.toString(),4f)
-        stat("LINES",game.lines.toString(),7f)
-        paint.textSize = unit*.49f; paint.color = Color.DKGRAY
-        canvas.drawText("NEXT",side,top+10*unit,paint)
-        game.next.cells.forEach { block(canvas,side+it.x*unit*.75f,top+10.5f*unit+it.y*unit*.75f,unit*.75f) }
-    }
-    // Only request animation frames while an effect is visible.
-    private fun drawClearEffects(canvas: Canvas, left: Float, top: Float, unit: Float) {
-        if (effects.isEmpty()) return
         val now = SystemClock.uptimeMillis()
-        effects.removeAll { it.isFinished(now) }
-        if (effects.isEmpty()) return
+        clears.removeAll { it.isFinished(now) }
+        landings.removeAll { it.isFinished(now) }
+        canvas.drawColor(Color.rgb(247,247,247))
+        val unit = min(width / 15.2f, height / 20.8f)
+        if (unit <= 0f) return
+        val left = (width - 14.6f * unit) / 2f
+        val top = (height - 20f * unit) / 2f
+        val right = left + 10 * unit
+        val bottom = top + 20 * unit
         canvas.save()
-        canvas.clipRect(left, top, left + Game.WIDTH * unit, top + Game.HEIGHT * unit)
+        val shaking = clears.lastOrNull { it.rows.size >= 3 && it.ageMs(now) < 200 }
+        if (shakeEnabled && shaking != null) {
+            val age = shaking.ageMs(now)
+            val strength = if (shaking.rows.size == 4) .12f else .07f
+            canvas.translate(sin(age / 17f) * unit * strength * (1f - age/200f),0f)
+        }
+        paint.style = Paint.Style.FILL; paint.color = Color.rgb(235,235,235)
+        canvas.drawRect(left,top,right,bottom,paint)
+        paint.color = Color.rgb(215,215,215); paint.strokeWidth = .7f
+        for (x in 0..10) canvas.drawLine(left+x*unit,top,left+x*unit,bottom,paint)
+        for (y in 0..20) canvas.drawLine(left,top+y*unit,right,top+y*unit,paint)
+        canvas.save()
+        canvas.clipRect(left,top,right,bottom)
+        for (y in 0 until Game.HEIGHT) for (x in 0 until Game.WIDTH)
+            if (game.occupied(x,y)) block(canvas,left+x*unit,top+y*unit,unit)
+        if (!game.gameOver) {
+            if (game.ghost() != game.active) game.ghost().absoluteCells().forEach {
+                val x = left+it.x*unit; val y = top+it.y*unit
+                paint.style = Paint.Style.STROKE; paint.color = Color.GRAY
+                paint.strokeWidth = (unit*.055f).coerceAtLeast(1f)
+                canvas.drawRect(x+unit*.13f,y+unit*.13f,x+unit*.87f,y+unit*.87f,paint)
+            }
+            displayed(now).forEach { (x,y) -> block(canvas,left+x*unit,top+y*unit,unit) }
+        }
+        drawEffects(canvas,left,top,unit,now)
+        canvas.restore()
+        paint.style = Paint.Style.STROKE; paint.color = Color.BLACK; paint.strokeWidth = 2f
+        canvas.drawRect(left,top,right,bottom,paint)
+        canvas.restore()
         paint.style = Paint.Style.FILL
-        for (effect in effects) {
+        val side = right + .48f * unit
+        fun label(value: String, y: Float) {
+            paint.color = Color.DKGRAY; paint.textSize = unit*.47f
+            canvas.drawText(value,side,top+y*unit,paint)
+        }
+        fun stat(name: String, value: String, y: Float) {
+            label(name,y)
+            paint.color = Color.BLACK
+            paint.textSize = min(unit*.74f,unit*6.2f/value.length.coerceAtLeast(1))
+            canvas.drawText(value,side,top+(y+.95f)*unit,paint)
+        }
+        fun preview(shape: Shape?, y: Float, muted: Boolean = false) {
+            paint.style = Paint.Style.FILL; paint.color = Color.rgb(226,226,226)
+            canvas.drawRect(side,top+y*unit,side+3.9f*unit,top+(y+2.05f)*unit,paint)
+            if (shape == null) {
+                paint.color = Color.GRAY; paint.textSize = unit*.65f
+                canvas.drawText("—",side+1.6f*unit,top+(y+1.2f)*unit,paint)
+                return
+            }
+            val minX = shape.cells.minOf { it.x }; val minY = shape.cells.minOf { it.y }
+            val w = shape.cells.maxOf { it.x } - minX + 1
+            val h = shape.cells.maxOf { it.y } - minY + 1
+            val s = unit*.68f
+            val px = side + (3.9f*unit-w*s)/2
+            val py = top + y*unit + (2.05f*unit-h*s)/2
+            shape.cells.forEach { block(canvas,px+(it.x-minX)*s,py+(it.y-minY)*s,s,muted) }
+        }
+        stat("SCORE",game.score.toString(),.7f)
+        stat("LEVEL",game.level.toString(),3.0f)
+        stat("LINES",game.lines.toString(),5.3f)
+        label("HOLD",7.6f); preview(game.heldShape,8.05f,!game.canHold)
+        label("NEXT",11f)
+        game.nextPieces.forEachIndexed { i,shape -> preview(shape,11.45f+i*2.35f) }
+        label("LOCK",19f)
+        paint.color = Color.LTGRAY
+        canvas.drawRect(side,top+19.3f*unit,side+3.9f*unit,top+19.6f*unit,paint)
+        if (game.grounded) {
+            paint.color = Color.BLACK
+            canvas.drawRect(side,top+19.3f*unit,side+3.9f*unit*game.lockProgress,top+19.6f*unit,paint)
+        }
+        if (clears.isNotEmpty() || landings.isNotEmpty() || now-motionStart < 75)
+            postInvalidateOnAnimation()
+    }
+
+    private fun drawEffects(canvas: Canvas,left: Float,top: Float,unit: Float,now: Long) {
+        paint.style = Paint.Style.FILL
+        for (effect in landings) {
+            val age = effect.ageMs(now)
+            val progress = age.toFloat()/LandingEffect.DURATION_MS
+            if (effect.lock.dropDistance > 0 && age < 140) {
+                paint.color = Color.GRAY; paint.alpha = (100*(1f-age/140f)).toInt()
+                val cells = effect.lock.piece.absoluteCells()
+                for (column in cells.map { it.x }.distinct()) {
+                    val y = cells.filter { it.x==column }.minOf { it.y }
+                    canvas.drawRect(left+(column+.25f)*unit,top+(y-effect.lock.dropDistance)*unit,
+                        left+(column+.75f)*unit,top+(y+.8f)*unit,paint)
+                }
+            }
+            drawParticles(canvas,effect.particles,age/1000f,progress,left,top,unit)
+        }
+        for (effect in clears) {
             val age = effect.ageMs(now)
             if (age < LineClearEffect.FLASH_MS) {
-                val fade = 1f - age.toFloat() / LineClearEffect.FLASH_MS
+                val fade = 1f-age.toFloat()/LineClearEffect.FLASH_MS
                 for (row in effect.rows) {
-                    paint.color = Color.WHITE
-                    paint.alpha = (240 * fade).toInt()
-                    canvas.drawRect(left, top + row * unit,
-                        left + Game.WIDTH * unit, top + (row + 1) * unit, paint)
-                    paint.color = Color.BLACK
-                    paint.alpha = (160 * fade).toInt()
-                    val center = top + (row + .5f) * unit
-                    canvas.drawRect(left, center - unit * .09f, left + Game.WIDTH * unit,
-                        center + unit * .09f, paint)
+                    paint.color = Color.WHITE; paint.alpha = (240*fade).toInt()
+                    canvas.drawRect(left,top+row*unit,left+10*unit,top+(row+1)*unit,paint)
+                    paint.color = Color.BLACK; paint.alpha = ((120+effect.rows.size*25)*fade).toInt()
+                    val center = top+(row+.5f)*unit
+                    canvas.drawRect(left,center-unit*.09f,left+10*unit,center+unit*.09f,paint)
                 }
             } else {
-                val progress = ((age - LineClearEffect.FLASH_MS).toFloat() /
-                    (LineClearEffect.DURATION_MS - LineClearEffect.FLASH_MS)).coerceIn(0f, 1f)
-                val seconds = (age - LineClearEffect.FLASH_MS) / 1000f
-                for (particle in effect.particles) {
-                    val x = left + particle.xAt(seconds) * unit
-                    val y = top + particle.yAt(seconds) * unit
-                    val half = particle.size * (1f - .65f * progress) * unit / 2f
-                    paint.color = Color.rgb(particle.gray, particle.gray, particle.gray)
-                    paint.alpha = (255 * (1f - progress)).toInt()
-                    canvas.save()
-                    canvas.rotate(particle.spin * seconds, x, y)
-                    canvas.drawRect(x - half, y - half, x + half, y + half, paint)
-                    canvas.restore()
-                }
+                val elapsed = age-LineClearEffect.FLASH_MS
+                val progress = elapsed.toFloat()/(effect.durationMs-LineClearEffect.FLASH_MS)
+                drawParticles(canvas,effect.particles,elapsed/1000f,progress,left,top,unit)
             }
         }
         paint.alpha = 255
-        canvas.restore()
-        postInvalidateOnAnimation()
     }
-
-    private fun block(canvas: Canvas,x:Float,y:Float,s:Float) {
-        paint.style = Paint.Style.FILL; paint.color = Color.BLACK
+    private fun drawParticles(canvas: Canvas, particles: List<Particle>, seconds: Float,
+                              progress: Float,left: Float,top: Float,unit: Float) {
+        for (p in particles) {
+            val x = left+p.xAt(seconds)*unit; val y = top+p.yAt(seconds)*unit
+            val half = p.size*(1f-.65f*progress)*unit/2
+            paint.color = Color.rgb(p.gray,p.gray,p.gray)
+            paint.alpha = (255*(1f-progress)).toInt().coerceIn(0,255)
+            canvas.save(); canvas.rotate(p.spin*seconds,x,y)
+            canvas.drawRect(x-half,y-half,x+half,y+half,paint); canvas.restore()
+        }
+        paint.alpha = 255
+    }
+    private fun block(canvas: Canvas,x: Float,y: Float,s: Float,muted: Boolean = false) {
+        paint.style = Paint.Style.FILL; paint.color = if (muted) Color.GRAY else Color.BLACK
         canvas.drawRect(x+s*.045f,y+s*.045f,x+s*.955f,y+s*.955f,paint)
-        paint.style = Paint.Style.STROKE; paint.color = Color.GRAY; paint.strokeWidth = (s*.045f).coerceAtLeast(1f)
+        paint.style = Paint.Style.STROKE; paint.color = Color.LTGRAY
+        paint.strokeWidth = (s*.045f).coerceAtLeast(1f)
         canvas.drawRect(x+s*.22f,y+s*.22f,x+s*.78f,y+s*.78f,paint)
         paint.style = Paint.Style.FILL
     }

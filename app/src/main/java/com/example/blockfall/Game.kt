@@ -13,86 +13,183 @@ enum class Shape(val size: Int, val cells: List<Cell>) {
     L(3, listOf(Cell(2,0), Cell(0,1), Cell(1,1), Cell(2,1)))
 }
 
-data class Piece(val shape: Shape, val x: Int, val y: Int, val cells: List<Cell> = shape.cells) {
+data class Piece(val shape: Shape, val x: Int, val y: Int, val cells: List<Cell> = shape.cells,
+                 val orientation: Int = 0) {
     fun rotated(): Piece = if (shape == Shape.O) this else copy(
-        cells = cells.map { Cell(shape.size - 1 - it.y, it.x) }
+        cells = cells.map { Cell(shape.size - 1 - it.y, it.x) },
+        orientation = (orientation + 1) % 4
     )
     fun absoluteCells(): List<Cell> = cells.map { Cell(x + it.x, y + it.y) }
 }
 
-enum class GameEvent { NONE, MOVE, ROTATE, LOCK, CLEAR, GAME_OVER }
+enum class GameEvent { NONE, MOVE, ROTATE, HOLD, LOCK, CLEAR, GAME_OVER }
 
-// Pure Kotlin: this class knows nothing about Android, graphics or sound.
+/** Result of locking a piece, including the coordinates before row compaction. */
+data class LockResult(val piece: Piece, val rows: List<Int>, val dropDistance: Int)
+
+/** Pure game rules. Time is supplied by the caller, so lock delay is deterministic. */
 class Game(private val random: Random = Random.Default) {
-    companion object { const val WIDTH = 10; const val HEIGHT = 20 }
+    companion object {
+        const val WIDTH = 10
+        const val HEIGHT = 20
+        const val LOCK_DELAY_MS = 500L
+        const val MAX_LOCK_RESETS = 15
+        const val PREVIEW_COUNT = 3
+    }
     private val board = Array(HEIGHT) { BooleanArray(WIDTH) }
     private val bag = ArrayDeque<Shape>()
+    private val queue = ArrayDeque<Shape>()
     var active = Piece(Shape.T, 3, 0); private set
-    var next = Shape.T; private set
+    var pieceId = 0L; private set
+    var heldShape: Shape? = null; private set
+    var canHold = true; private set
     var score = 0; private set
     var lines = 0; private set
     var gameOver = false; private set
-    // Original row coordinates from the most recent gravity or soft-drop step.
-    var clearedRows: List<Int> = emptyList(); private set
+    var lastLock: LockResult? = null; private set
+    val clearedRows: List<Int> get() = lastLock?.rows ?: emptyList()
+    val nextPieces: List<Shape> get() = queue.toList()
+    val next: Shape get() = queue.first()
     val level: Int get() = 1 + lines / 10
     val fallDelayMs: Long get() = (800L - (level - 1) * 65L).coerceAtLeast(90L)
+    val grounded: Boolean get() = !gameOver && !fits(active.copy(y = active.y + 1))
+    private var gravityMs = 0L
+    private var lockMs = 0L
+    private var lockResets = 0
+    val lockProgress: Float get() = (lockMs.toFloat() / LOCK_DELAY_MS).coerceIn(0f,1f)
 
     init { reset() }
     fun reset() {
         board.forEach { it.fill(false) }
-        bag.clear()
+        bag.clear(); queue.clear()
         score = 0; lines = 0; gameOver = false
-        clearedRows = emptyList()
-        next = drawShape()
-        spawn()
+        heldShape = null; canHold = true; lastLock = null
+        refillQueue()
+        spawnFromQueue()
     }
     private fun drawShape(): Shape {
         if (bag.isEmpty()) bag.addAll(Shape.values().toList().shuffled(random))
         return bag.removeFirst()
     }
-    private fun spawn() {
-        active = Piece(next, (WIDTH - next.size) / 2, 0)
-        next = drawShape()
+    private fun refillQueue() {
+        while (queue.size < PREVIEW_COUNT) queue.addLast(drawShape())
+    }
+    private fun spawnFromQueue() {
+        val shape = queue.removeFirst()
+        refillQueue()
+        spawn(shape)
+    }
+    private fun spawn(shape: Shape) {
+        active = Piece(shape, (WIDTH - shape.size) / 2, 0)
+        pieceId++
+        gravityMs = 0; lockMs = 0; lockResets = 0
         gameOver = !fits(active)
     }
     fun occupied(x: Int, y: Int): Boolean = board[y][x]
     fun fits(piece: Piece): Boolean = piece.absoluteCells().all { c ->
-        c.x in 0 until WIDTH && c.y in 0 until HEIGHT && !board[c.y][c.x]
+        c.x in 0 until WIDTH && c.y < HEIGHT && (c.y < 0 || !board[c.y][c.x])
+    }
+    fun ghost(): Piece {
+        var result = active
+        if (gameOver) return result
+        while (fits(result.copy(y = result.y + 1))) result = result.copy(y = result.y + 1)
+        return result
+    }
+    private fun manipulated(candidate: Piece, event: GameEvent): GameEvent {
+        val wasGrounded = grounded
+        active = candidate
+        if (wasGrounded && lockResets < MAX_LOCK_RESETS) {
+            lockMs = 0
+            lockResets++
+        }
+        if (!grounded) gravityMs = 0
+        return event
     }
     fun move(dx: Int): GameEvent {
-        if (gameOver || dx !in listOf(-1, 1)) return GameEvent.NONE
+        lastLock = null
+        if (gameOver || (dx != -1 && dx != 1)) return GameEvent.NONE
         val candidate = active.copy(x = active.x + dx)
-        if (!fits(candidate)) return GameEvent.NONE
-        active = candidate
-        return GameEvent.MOVE
+        return if (fits(candidate)) manipulated(candidate, GameEvent.MOVE) else GameEvent.NONE
     }
     fun rotate(): GameEvent {
+        lastLock = null
         if (gameOver || active.shape == Shape.O) return GameEvent.NONE
         val rotated = active.rotated()
-        for (dx in listOf(0, -1, 1, -2, 2)) {
-            val candidate = rotated.copy(x = rotated.x + dx)
-            if (fits(candidate)) { active = candidate; return GameEvent.ROTATE }
+        for (kick in WallKicks.clockwise(active.shape, active.orientation)) {
+            val candidate = rotated.copy(x = rotated.x + kick.x, y = rotated.y + kick.y)
+            if (fits(candidate)) return manipulated(candidate, GameEvent.ROTATE)
         }
         return GameEvent.NONE
     }
+    fun hold(): GameEvent {
+        lastLock = null
+        if (gameOver || !canHold) return GameEvent.NONE
+        val previous = heldShape
+        heldShape = active.shape
+        canHold = false
+        if (previous == null) spawnFromQueue() else spawn(previous)
+        return if (gameOver) GameEvent.GAME_OVER else GameEvent.HOLD
+    }
+    /** Soft drop moves one cell; contact never bypasses the lock delay. */
     fun step(manual: Boolean = false): GameEvent {
-        clearedRows = emptyList()
+        lastLock = null
         if (gameOver) return GameEvent.NONE
         val candidate = active.copy(y = active.y + 1)
-        if (fits(candidate)) {
-            active = candidate
-            if (manual) score++
-            return if (manual) GameEvent.MOVE else GameEvent.NONE
+        if (!fits(candidate)) return GameEvent.NONE
+        active = candidate
+        if (manual) { score++; gravityMs = 0 }
+        return GameEvent.MOVE
+    }
+    /** Advance time; at most one lock per call so effects cannot be lost. */
+    fun advance(deltaMs: Long): GameEvent {
+        lastLock = null
+        if (gameOver || deltaMs <= 0) return GameEvent.NONE
+        var remaining = deltaMs
+        var event = GameEvent.NONE
+        while (remaining > 0) {
+            if (grounded) {
+                val used = minOf(remaining, LOCK_DELAY_MS - lockMs)
+                lockMs += used
+                remaining -= used
+                if (lockMs >= LOCK_DELAY_MS) return lock(0)
+            } else {
+                val used = minOf(remaining, fallDelayMs - gravityMs)
+                gravityMs += used
+                remaining -= used
+                if (gravityMs >= fallDelayMs) {
+                    gravityMs = 0
+                    active = active.copy(y = active.y + 1)
+                    event = GameEvent.MOVE
+                }
+            }
         }
-        active.absoluteCells().forEach { board[it.y][it.x] = true }
-        clearedRows = clearRows()
-        val cleared = clearedRows.size
-        score += intArrayOf(0, 100, 300, 500, 800)[cleared] * level
-        lines += cleared
-        spawn()
+        return event
+    }
+    fun hardDrop(): GameEvent {
+        lastLock = null
+        if (gameOver) return GameEvent.NONE
+        val landing = ghost()
+        val distance = landing.y - active.y
+        score += distance * 2
+        active = landing
+        return lock(distance)
+    }
+    private fun lock(dropDistance: Int): GameEvent {
+        val locked = active
+        if (locked.absoluteCells().any { it.y < 0 }) {
+            gameOver = true
+            return GameEvent.GAME_OVER
+        }
+        locked.absoluteCells().forEach { board[it.y][it.x] = true }
+        val removed = clearRows()
+        lastLock = LockResult(locked, removed, dropDistance)
+        score += intArrayOf(0, 100, 300, 500, 800)[removed.size] * level
+        lines += removed.size
+        canHold = true
+        spawnFromQueue()
         return when {
             gameOver -> GameEvent.GAME_OVER
-            cleared > 0 -> GameEvent.CLEAR
+            removed.isNotEmpty() -> GameEvent.CLEAR
             else -> GameEvent.LOCK
         }
     }
@@ -103,11 +200,27 @@ class Game(private val random: Random = Random.Default) {
             if (!board[read].all { it }) {
                 if (write != read) board[read].copyInto(board[write])
                 write--
-            } else {
-                removed.add(read)
-            }
+            } else removed.add(read)
         }
         while (write >= 0) board[write--].fill(false)
         return removed.reversed()
     }
+}
+
+/** Standard clockwise SRS kick offsets, converted from y-up to screen y-down. */
+internal object WallKicks {
+    private val normal = listOf(
+        listOf(Cell(0,0),Cell(-1,0),Cell(-1,-1),Cell(0,2),Cell(-1,2)),
+        listOf(Cell(0,0),Cell(1,0),Cell(1,1),Cell(0,-2),Cell(1,-2)),
+        listOf(Cell(0,0),Cell(1,0),Cell(1,-1),Cell(0,2),Cell(1,2)),
+        listOf(Cell(0,0),Cell(-1,0),Cell(-1,1),Cell(0,-2),Cell(-1,-2))
+    )
+    private val long = listOf(
+        listOf(Cell(0,0),Cell(-2,0),Cell(1,0),Cell(-2,1),Cell(1,-2)),
+        listOf(Cell(0,0),Cell(-1,0),Cell(2,0),Cell(-1,-2),Cell(2,1)),
+        listOf(Cell(0,0),Cell(2,0),Cell(-1,0),Cell(2,-1),Cell(-1,2)),
+        listOf(Cell(0,0),Cell(1,0),Cell(-2,0),Cell(1,2),Cell(-2,-1))
+    )
+    fun clockwise(shape: Shape, orientation: Int): List<Cell> =
+        (if (shape == Shape.I) long else normal)[orientation]
 }
