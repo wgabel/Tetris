@@ -76,8 +76,9 @@ class MainActivity : Activity() {
             val wasSettling = board.isSettling(now)
             playCascadeSounds(now)
             if (!wasSettling && !cascadeWasPlaying) dispatch(automatic = true) { game.advance(delta) }
-            cascadeWasPlaying = wasSettling
-            updateSpecialButton()
+            val settlingNow=board.isSettling()
+            if (cascadeWasPlaying != settlingNow) updateSpecialButton()
+            cascadeWasPlaying=settlingNow
             if (wasGrounded || game.grounded) board.invalidate()
             if (running && !game.gameOver) {
                 if (now-lastSave >= 5000) saveSession()
@@ -261,8 +262,9 @@ class MainActivity : Activity() {
         if (repeat) button.setOnTouchListener { v,event ->
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!running || game.gameOver || board.isSettling()) return@setOnTouchListener true
                     stopHeld(button); v.isPressed = true; v.performClick()
-                    if (running && !game.gameOver) {
+                    if (running && !game.gameOver && !board.isSettling()) {
                         val task = object : Runnable {
                             override fun run() {
                                 if (held[button] !== this || !running || game.gameOver) return
