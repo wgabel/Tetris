@@ -33,3 +33,11 @@ for i,p in enumerate(melody):
     c=note([root+12,third+12,root+19,third+12][i%4],step,.08,.125)
     mix.extend(x+y+z for x,y,z in zip(a,b,c))
 write('music',mix)
+
+# Short, distinct original cues for the Arcade abilities.
+effect('bomb',[(48,.06),(36,.12),(29,.12)])
+effect('drill',[(48,.045),(45,.045),(42,.045),(39,.045),(36,.09)])
+effect('lightning',[(96,.04),(60,.04),(90,.045),(48,.09)])
+effect('gravity',[(84,.06),(77,.06),(72,.06),(60,.16)])
+effect('single',[(84,.06),(88,.08)])
+effect('multiplier',[(72,.06),(79,.06),(84,.06),(91,.12)])

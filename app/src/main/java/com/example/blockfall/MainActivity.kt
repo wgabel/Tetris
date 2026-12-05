@@ -44,6 +44,10 @@ class MainActivity : Activity() {
     private var pauseDialog: AlertDialog? = null
     private var hasSession = false
     private var highScore = 0
+    private var specialButton: Button? = null
+    private var specialDialog: AlertDialog? = null
+    private val specialSounds = mutableMapOf<Shape,Int>()
+    private fun bestKey(mode: GameMode) = if (mode == GameMode.CLASSIC) "highScore" else "arcadeBest"
     private var musicEnabled = true
     private var soundEnabled = true
     private var repeatSpeed = 1
@@ -76,8 +80,8 @@ class MainActivity : Activity() {
         musicEnabled = prefs.getBoolean("music",true)
         soundEnabled = prefs.getBoolean("sound",true)
         repeatSpeed = prefs.getInt("repeatSpeed",1).coerceIn(0,2)
-        highScore = prefs.getInt("highScore",0).coerceAtLeast(0)
         hasSession = prefs.getString("session",null)?.let { GameSave.decode(it) }?.let { game.restore(it) } == true
+        highScore = prefs.getInt(bestKey(game.mode),0).coerceAtLeast(0)
         if (!hasSession) prefs.edit().remove("session").apply()
         setupAudio()
         showMenu()
@@ -110,21 +114,25 @@ class MainActivity : Activity() {
         }
         label("■ ■ ■",30f)
         label("BLOCKFALL",32f)
-        label("CLASSIC BLOCK PUZZLE",12f,Color.LTGRAY)
-        label("BEST  " + highScore.toString(),20f)
-        if (hasSession) menuButton("CONTINUE") { openGame() }
-        menuButton("NEW GAME") {
-            if (hasSession) AlertDialog.Builder(this).setTitle("Start a new game?")
-                .setMessage("Your current saved game will be replaced.")
-                .setNegativeButton("CANCEL",null)
-                .setPositiveButton("NEW GAME") { _,_ -> newGame() }.show()
-            else newGame()
-        }
+        label("CLASSIC / ARCADE",12f,Color.LTGRAY)
+        label("CLASSIC BEST  "+prefs.getInt(bestKey(GameMode.CLASSIC),0),16f)
+        label("ARCADE BEST   "+prefs.getInt(bestKey(GameMode.ARCADE),0),16f)
+        if (hasSession) menuButton("CONTINUE "+game.mode.name) { openGame() }
+        menuButton("CLASSIC") { confirmNew(GameMode.CLASSIC) }
+        menuButton("ARCADE") { confirmNew(GameMode.ARCADE) }
         menuButton("SETTINGS") { showSettings() }
         setContentView(root)
     }
-    private fun newGame() {
-        game.reset(); hasSession=true; saveSession(); openGame()
+    private fun confirmNew(mode: GameMode) {
+        if (hasSession) AlertDialog.Builder(this).setTitle("Start "+mode.name.lowercase()+"?")
+            .setMessage("Your current saved game will be replaced.")
+            .setNegativeButton("CANCEL",null)
+            .setPositiveButton("NEW GAME") { _,_ -> newGame(mode) }.show()
+        else newGame(mode)
+    }
+    private fun newGame(mode: GameMode = game.mode) {
+        game.reset(mode); highScore=prefs.getInt(bestKey(mode),0)
+        hasSession=true; saveSession(); openGame()
     }
     private fun openGame() {
         screen=Screen.PLAYING
@@ -139,7 +147,7 @@ class MainActivity : Activity() {
         }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val title = TextView(this).apply {
-            text = "BLOCKFALL"; textSize = 23f; typeface = Typeface.create(Typeface.MONOSPACE,Typeface.BOLD)
+            text = if (game.mode==GameMode.ARCADE) "ARCADE" else "BLOCKFALL"; textSize = 23f; typeface = Typeface.create(Typeface.MONOSPACE,Typeface.BOLD)
             setTextColor(Color.WHITE); letterSpacing = .12f
         }
         header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f).apply { gravity = Gravity.CENTER_VERTICAL })
@@ -169,7 +177,45 @@ class MainActivity : Activity() {
         addControl(lower,"↓  DOWN","Soft drop",true) { game.step(manual=true) }
         addControl(lower,"⇊  DROP","Hard drop",false) { game.hardDrop() }
         root.addView(lower,LinearLayout.LayoutParams(-1,dp(61)))
+        specialButton=null
+        if (game.mode==GameMode.ARCADE) {
+            specialButton=Button(this).apply {
+                styleButton(this); textSize=13f
+                setOnClickListener { if (running && game.specialReady) showSpecialChoice() }
+            }
+            root.addView(specialButton,LinearLayout.LayoutParams(-1,dp(49)).apply { setMargins(dp(2),dp(3),dp(2),0) })
+            updateSpecialButton()
+        }
         setContentView(root)
+    }
+    private fun updateSpecialButton() {
+        specialButton?.apply {
+            isEnabled=game.specialReady
+            alpha=if (isEnabled) 1f else .65f
+            text=when {
+                game.pendingSpecial!=null -> "NEXT SPECIAL: "+game.pendingSpecial!!.name
+                game.specialReady -> "CHOOSE SPECIAL  •  "+game.energy+"/"+Game.ENERGY_COST
+                else -> "SPECIAL ENERGY  "+game.energy+"/"+Game.ENERGY_COST
+            }
+        }
+    }
+    private fun showSpecialChoice() {
+        if (!game.specialReady || specialDialog!=null || settingsOpen) return
+        stopLoop()
+        val choices=game.specialChoices
+        specialDialog=AlertDialog.Builder(this).setTitle("CHOOSE SPECIAL")
+            .setItems(choices.map { it.name+" — "+it.description }.toTypedArray()) { _,index ->
+                if (game.chooseSpecial(choices[index])) {
+                    saveSession(); updateSpecialButton(); board.invalidate()
+                }
+            }.setNegativeButton("CANCEL",null).create().apply {
+                setOnDismissListener {
+                    specialDialog=null
+                    if (resumed && screen==Screen.PLAYING && !game.gameOver) startLoop()
+                    else if (resumed && screen==Screen.PAUSED) showPause()
+                }
+                show()
+            }
     }
     private fun dp(value:Int) = (value*resources.displayMetrics.density + .5f).toInt()
     private fun styleButton(button: Button) {
@@ -223,14 +269,16 @@ class MainActivity : Activity() {
         val lock = game.lastLock
         if (event == GameEvent.NONE && lock == null) return
         board.updatePiece(oldId,old)
+        updateSpecialButton()
         if (lock != null) {
             board.animateLock(lock)
             if (haptics) board.performHapticFeedback(if (lock.rows.isNotEmpty() || lock.dropDistance>0)
                 HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)
         }
-        val sound = sounds[event]
+        val sound = if (event != GameEvent.GAME_OVER && lock?.piece?.shape?.special == true)
+            specialSounds[lock.piece.shape] ?: sounds[event] else sounds[event]
         if (soundEnabled && sound != null && !(automatic && event == GameEvent.MOVE)) {
-            val pitch = if (event == GameEvent.CLEAR) 1f + .12f*((lock?.rows?.size ?: 1)-1) else 1f
+            val pitch = if (event == GameEvent.CLEAR) 1f + .12f*((lock?.rows?.size ?: 1).coerceIn(1,4)-1) else 1f
             audio.play(sound,.55f,.55f,1,0,pitch)
         }
         if (lock != null || event == GameEvent.HOLD || event == GameEvent.GAME_OVER) saveSession()
@@ -247,13 +295,13 @@ class MainActivity : Activity() {
         highScore=maxOf(highScore,game.score)
         val snapshot=game.snapshot()
         hasSession=snapshot!=null
-        prefs.edit().putInt("highScore",highScore).apply {
+        prefs.edit().putInt(bestKey(game.mode),highScore).apply {
             if (snapshot==null) remove("session") else putString("session",GameSave.encode(snapshot))
         }.apply()
         lastSave=SystemClock.uptimeMillis()
     }
     private fun showPause() {
-        if (screen==Screen.MENU || game.gameOver || pauseDialog!=null || settingsOpen || !resumed) return
+        if (screen==Screen.MENU || game.gameOver || pauseDialog!=null || specialDialog!=null || settingsOpen || !resumed) return
         screen=Screen.PAUSED
         stopLoop(); saveSession()
         pauseDialog=AlertDialog.Builder(this).setTitle("PAUSED")
@@ -323,6 +371,12 @@ class MainActivity : Activity() {
         sounds[GameEvent.LOCK] = audio.load(this,R.raw.lock,1)
         sounds[GameEvent.CLEAR] = audio.load(this,R.raw.clear,1)
         sounds[GameEvent.GAME_OVER] = audio.load(this,R.raw.gameover,1)
+        specialSounds[Shape.BOMB]=audio.load(this,R.raw.bomb,1)
+        specialSounds[Shape.DRILL]=audio.load(this,R.raw.drill,1)
+        specialSounds[Shape.LIGHTNING]=audio.load(this,R.raw.lightning,1)
+        specialSounds[Shape.GRAVITY]=audio.load(this,R.raw.gravity,1)
+        specialSounds[Shape.SINGLE]=audio.load(this,R.raw.single,1)
+        specialSounds[Shape.MULTIPLIER]=audio.load(this,R.raw.multiplier,1)
         music = MediaPlayer.create(this,R.raw.music)?.apply { isLooping = true; setVolume(.24f,.24f) }
     }
     private fun startLoop() {
@@ -334,8 +388,8 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume(); resumed=true; audio.autoResume()
-        if (!settingsOpen && !game.gameOver && screen==Screen.PAUSED) showPause()
-        else if (!settingsOpen && !game.gameOver && screen==Screen.PLAYING) startLoop()
+        if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PAUSED) showPause()
+        else if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PLAYING) startLoop()
     }
     override fun onPause() {
         resumed=false
@@ -348,7 +402,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         resumed=false; stopLoop(); handler.removeCallbacksAndMessages(null)
-        settingsDialog?.dismiss(); pauseDialog?.dismiss(); gameOverDialog?.dismiss()
+        specialDialog?.dismiss(); settingsDialog?.dismiss(); pauseDialog?.dismiss(); gameOverDialog?.dismiss()
         music?.release(); audio.release(); super.onDestroy()
     }
 }

@@ -14,6 +14,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
     private val clears = mutableListOf<LineClearEffect>()
     private val landings = mutableListOf<LandingEffect>()
+    private val specials = mutableListOf<SpecialEffect>()
     private var previous: List<Pair<Float,Float>> = emptyList()
     private var target = game.active.absoluteCells()
     private var motionStart = 0L
@@ -45,11 +46,16 @@ class GameView(context: Context, private val game: Game) : View(context) {
     fun animateLock(lock: LockResult) {
         val now = SystemClock.uptimeMillis()
         landings.add(LandingEffect(lock,now))
-        if (lock.rows.isNotEmpty()) clears.add(LineClearEffect(lock.rows,now))
+        val waves=lock.waves.ifEmpty { listOf(lock.rows) }
+        waves.filter { it.isNotEmpty() }.forEachIndexed { index,rows ->
+            // Bound particle density when gravity clears many rows at once.
+            rows.chunked(4).forEachIndexed { batch,group -> clears.add(LineClearEffect(group,now+(index+batch)*140L)) }
+        }
+        if (lock.piece.shape.special || lock.multiplied) specials.add(SpecialEffect(lock,now))
         invalidate()
     }
     fun clearAnimations() {
-        clears.clear(); landings.clear()
+        clears.clear(); landings.clear(); specials.clear()
         target = game.active.absoluteCells()
         previous = emptyList(); motionStart = 0L
         invalidate()
@@ -60,6 +66,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         val now = SystemClock.uptimeMillis()
         clears.removeAll { it.isFinished(now) }
         landings.removeAll { it.isFinished(now) }
+        specials.removeAll { now-it.startedAtMs >= SpecialEffect.DURATION_MS }
         canvas.drawColor(Color.rgb(247,247,247))
         val unit = min(width / 15.2f, height / 20.8f)
         if (unit <= 0f) return
@@ -68,7 +75,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         val right = left + 10 * unit
         val bottom = top + 20 * unit
         canvas.save()
-        val shaking = clears.lastOrNull { it.rows.size >= 3 && it.ageMs(now) < 200 }
+        val shaking = clears.lastOrNull { it.rows.size >= 3 && now>=it.startedAtMs && it.ageMs(now) < 200 }
         if (shakeEnabled && shaking != null) {
             val age = shaking.ageMs(now)
             val strength = if (shaking.rows.size == 4) .12f else .07f
@@ -82,7 +89,10 @@ class GameView(context: Context, private val game: Game) : View(context) {
         canvas.save()
         canvas.clipRect(left,top,right,bottom)
         for (y in 0 until Game.HEIGHT) for (x in 0 until Game.WIDTH)
-            if (game.occupied(x,y)) block(canvas,left+x*unit,top+y*unit,unit)
+            if (game.occupied(x,y)) {
+                block(canvas,left+x*unit,top+y*unit,unit)
+                if (game.isMultiplier(x,y)) symbol(canvas,"2",left+x*unit,top+y*unit,unit)
+            }
         if (!game.gameOver) {
             if (game.ghost() != game.active) game.ghost().absoluteCells().forEach {
                 val x = left+it.x*unit; val y = top+it.y*unit
@@ -90,7 +100,11 @@ class GameView(context: Context, private val game: Game) : View(context) {
                 paint.strokeWidth = (unit*.055f).coerceAtLeast(1f)
                 canvas.drawRect(x+unit*.13f,y+unit*.13f,x+unit*.87f,y+unit*.87f,paint)
             }
-            displayed(now).forEach { (x,y) -> block(canvas,left+x*unit,top+y*unit,unit) }
+            displayed(now).forEachIndexed { index,(x,y) ->
+                block(canvas,left+x*unit,top+y*unit,unit)
+                if (game.active.shape.special && index==game.active.shape.anchorIndex)
+                    symbol(canvas,game.active.shape.symbol,left+x*unit,top+y*unit,unit)
+            }
         }
         drawEffects(canvas,left,top,unit,now)
         canvas.restore()
@@ -123,7 +137,11 @@ class GameView(context: Context, private val game: Game) : View(context) {
             val s = unit*.68f
             val px = side + (3.9f*unit-w*s)/2
             val py = top + y*unit + (2.05f*unit-h*s)/2
-            shape.cells.forEach { block(canvas,px+(it.x-minX)*s,py+(it.y-minY)*s,s,muted) }
+            shape.cells.forEachIndexed { index,c ->
+                val x=px+(c.x-minX)*s; val yy=py+(c.y-minY)*s
+                block(canvas,x,yy,s,muted)
+                if (shape.special && index==shape.anchorIndex) symbol(canvas,shape.symbol,x,yy,s)
+            }
         }
         stat("SCORE",game.score.toString(),.7f)
         stat("LEVEL",game.level.toString(),3.0f)
@@ -138,7 +156,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
             paint.color = Color.BLACK
             canvas.drawRect(side,top+19.3f*unit,side+3.9f*unit*game.lockProgress,top+19.6f*unit,paint)
         }
-        if (clears.isNotEmpty() || landings.isNotEmpty() || now-motionStart < 75)
+        if (clears.isNotEmpty() || landings.isNotEmpty() || specials.isNotEmpty() || now-motionStart < 75)
             postInvalidateOnAnimation()
     }
 
@@ -159,6 +177,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
             drawParticles(canvas,effect.particles,age/1000f,progress,left,top,unit)
         }
         for (effect in clears) {
+            if (now < effect.startedAtMs) continue
             val age = effect.ageMs(now)
             if (age < LineClearEffect.FLASH_MS) {
                 val fade = 1f-age.toFloat()/LineClearEffect.FLASH_MS
@@ -175,7 +194,28 @@ class GameView(context: Context, private val game: Game) : View(context) {
                 drawParticles(canvas,effect.particles,elapsed/1000f,progress,left,top,unit)
             }
         }
+        for (effect in specials) {
+            val progress=((now-effect.startedAtMs).toFloat()/SpecialEffect.DURATION_MS).coerceIn(0f,1f)
+            if (progress < .25f) {
+                paint.color=Color.WHITE; paint.alpha=(220*(1f-progress*4)).toInt()
+                for (cell in effect.lock.destroyed) canvas.drawRect(left+cell.x*unit,top+cell.y*unit,
+                    left+(cell.x+1)*unit,top+(cell.y+1)*unit,paint)
+            }
+            drawParticles(canvas,effect.particles,progress*.65f,progress,left,top,unit)
+            paint.color=Color.BLACK; paint.alpha=(255*(1f-progress)).toInt(); paint.textSize=unit*.75f
+            paint.textAlign=Paint.Align.CENTER
+            val label=if (effect.lock.multiplied) "×2" else if (effect.lock.waves.size>1) "CHAIN ×"+effect.lock.waves.size else effect.lock.piece.shape.name
+            canvas.drawText(label,left+5*unit,top+2.5f*unit,paint)
+            paint.textAlign=Paint.Align.LEFT
+        }
         paint.alpha = 255
+    }
+    private fun symbol(canvas: Canvas,value: String,x: Float,y: Float,s: Float) {
+        paint.style=Paint.Style.FILL; paint.color=Color.WHITE
+        canvas.drawRect(x+s*.13f,y+s*.13f,x+s*.87f,y+s*.87f,paint)
+        paint.color=Color.BLACK; paint.textAlign=Paint.Align.CENTER; paint.textSize=s*.62f
+        canvas.drawText(value,x+s*.5f,y+s*.5f-(paint.ascent()+paint.descent())/2,paint)
+        paint.textAlign=Paint.Align.LEFT
     }
     private fun drawParticles(canvas: Canvas, particles: List<Particle>, seconds: Float,
                               progress: Float,left: Float,top: Float,unit: Float) {

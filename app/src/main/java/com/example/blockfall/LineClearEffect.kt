@@ -44,3 +44,17 @@ internal class LandingEffect(val lock: LockResult, val startedAtMs: Long,
     fun ageMs(nowMs: Long) = (nowMs - startedAtMs).coerceAtLeast(0)
     fun isFinished(nowMs: Long) = ageMs(nowMs) >= DURATION_MS
 }
+
+/** Distinct bursts for destroyed cells and ability activations. */
+internal class SpecialEffect(val lock: LockResult,val startedAtMs: Long,
+                             random: Random = Random.Default) {
+    companion object { const val DURATION_MS=650L }
+    val particles=(lock.destroyed.ifEmpty { listOf(lock.piece.anchor()) }).flatMap { c ->
+        List(if (lock.destroyed.isEmpty()) 14 else 3) {
+            val angle=random.nextFloat()*6.283185f
+            val speed=2f+random.nextFloat()*6f
+            Particle(c.x+.5f,c.y+.5f,kotlin.math.cos(angle)*speed,kotlin.math.sin(angle)*speed,
+                .12f+random.nextFloat()*.16f,(random.nextFloat()-.5f)*800f,30)
+        }
+    }
+}
