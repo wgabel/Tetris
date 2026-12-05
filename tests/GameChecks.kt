@@ -166,11 +166,12 @@ fun main() {
     val drillAnchor=drill.ghost().anchor()
     drill.hardDrop()
     check(checkNotNull(drill.lastLock).destroyed.isNotEmpty())
-    check((drillAnchor.y+1 until Game.HEIGHT).none { drill.occupied(drillAnchor.x,it) })
+    check(checkNotNull(drill.lastLock).destroyed.toSet() == setOf(Cell(5,16),Cell(5,18),Cell(5,19)))
+    check(drillAnchor.x==5 && drill.occupied(5,19)) // the remaining drill body falls into the emptied column
     val lightning=fixture(Shape.LIGHTNING,mapOf(19 to 1))
     val targetRow=lightning.ghost().anchor().y
     lightning.hardDrop()
-    check((0 until Game.WIDTH).none { lightning.occupied(it,targetRow) })
+    check(checkNotNull(lightning.lastLock).destroyed.all { it.y==targetRow }) // surviving fragments may refill the row
     check(checkNotNull(lightning.lastLock).destroyed.contains(Cell(0,19)))
     val single=fixture(Shape.SINGLE,mapOf(19 to (1023 xor (1 shl 3))))
     single.hardDrop()
@@ -192,6 +193,43 @@ fun main() {
     check(cascade.waves.size>=2 && gravityArcade.lines>=2)
     for (x in 0 until 10) for (y in 0 until 19)
         check(!gravityArcade.occupied(x,y) || gravityArcade.occupied(x,y+1))
+    // Group gravity: the floor-connected bridge must not collapse, while a
+    // diagonally touching fragment and an unsupported horizontal pair must fall.
+    val supportBoard=Array(20) { BooleanArray(10) }
+    val marks=Array(20) { BooleanArray(10) }
+    listOf(Cell(0,19),Cell(0,18),Cell(1,18),Cell(2,18),Cell(3,17),Cell(6,5),Cell(7,5)).forEach {
+        supportBoard[it.y][it.x]=true
+    }
+    marks[5][6]=true
+    check(CascadePhysics.supported(supportBoard)==setOf(Cell(0,19),Cell(0,18),Cell(1,18),Cell(2,18)))
+    val moving=CascadePhysics.falling(supportBoard,false)
+    check(moving==setOf(Cell(3,17),Cell(6,5),Cell(7,5)))
+    CascadePhysics.move(supportBoard,marks,moving)
+    check(supportBoard[18][3] && supportBoard[18][2])
+    check(marks[6][6] && !marks[5][6] && supportBoard[6][7])
+    check(Cell(3,18) in CascadePhysics.supported(supportBoard))
+    check(Cell(2,18) in CascadePhysics.falling(supportBoard,true))
+    // Test actual power resolution, including floating blocks distant from the impact.
+    val fragments=fixture(Shape.BOMB,mapOf(19 to (1 shl 4),5 to 3),marks=mapOf(5 to 1))
+    fragments.hardDrop()
+    val fragmentLock=checkNotNull(fragments.lastLock)
+    check(fragmentLock.cascade.any { Cell(0,5) in it.falling && Cell(1,5) in it.falling })
+    check(fragments.occupied(0,19) && fragments.occupied(1,19) && fragments.isMultiplier(0,19))
+    check(!fragments.occupied(0,5))
+    check(GameSave.decode(GameSave.encode(checkNotNull(fragments.snapshot())))==fragments.snapshot())
+    val linked=fixture(Shape.BOMB,mapOf(19 to ((1 shl 4) or 1),18 to 3,17 to 1),x=3)
+    linked.hardDrop()
+    check(linked.occupied(0,19) && linked.occupied(0,18) && linked.occupied(1,18))
+    val chainGame=fixture(Shape.LIGHTNING,mapOf(19 to 1022,18 to (1 shl 4),5 to 1))
+    chainGame.hardDrop()
+    val chainLock=checkNotNull(chainGame.lastLock)
+    check(chainGame.lines>=1 && chainLock.cascade.any { it.rows.isNotEmpty() })
+    check(chainGame.energy==chainGame.lines)
+    check(cascade.cascade.any { it.falling.isNotEmpty() } && cascade.cascade.count { it.rows.isNotEmpty() }==cascade.waves.size)
+    val noPower=withShape(Shape.O)
+    board(noPower)[6][0]=true
+    noPower.hardDrop()
+    check(noPower.occupied(0,6) && checkNotNull(noPower.lastLock).cascade.isEmpty())
     check(!classic.restore(rewardSave.copy(mode=GameMode.CLASSIC)))
     val oldSave=GameSave.encode(checkpoint).split('|').take(15).toMutableList().apply { this[0]="1" }.joinToString("|")
     check(GameSave.decode(oldSave)==checkpoint)

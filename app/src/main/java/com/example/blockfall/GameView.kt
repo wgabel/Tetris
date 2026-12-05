@@ -15,6 +15,32 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private val clears = mutableListOf<LineClearEffect>()
     private val landings = mutableListOf<LandingEffect>()
     private val specials = mutableListOf<SpecialEffect>()
+    private var cascade: List<CascadeFrame> = emptyList()
+    private var cascadeStarted=0L
+    private var cascadeDuration=0L
+    private var announcedFrame=-1
+    fun isSettling(now: Long = SystemClock.uptimeMillis()) = now-cascadeStarted < cascadeDuration
+    fun settlingRemaining(now: Long = SystemClock.uptimeMillis()) = (cascadeDuration-(now-cascadeStarted)).coerceAtLeast(0L)
+    private fun cascadeAt(now: Long): Pair<Int,Float>? {
+        var age=now-cascadeStarted-110L
+        if (!isSettling(now) || cascade.isEmpty()) return null
+        if (age<0) return 0 to 0f
+        for ((i,frame) in cascade.withIndex()) {
+            if (age<frame.durationMs) return i to (age.toFloat()/frame.durationMs)
+            age-=frame.durationMs
+        }
+        return null
+    }
+    /** Called by the activity clock, never from drawing. Returns newly reached clear waves. */
+    fun advanceCascade(now: Long): List<Int> {
+        if (cascade.isEmpty()) return emptyList()
+        val index=if (now-cascadeStarted<110L) -1 else cascadeAt(now)?.first ?: cascade.lastIndex
+        if (index<=announcedFrame) return emptyList()
+        val waves=(announcedFrame+1..index).filter { cascade[it].rows.isNotEmpty() }
+            .map { i -> cascade.take(i+1).count { it.rows.isNotEmpty() } }
+        announcedFrame=index
+        return waves
+    }
     private var previous: List<Pair<Float,Float>> = emptyList()
     private var target = game.active.absoluteCells()
     private var motionStart = 0L
@@ -46,16 +72,26 @@ class GameView(context: Context, private val game: Game) : View(context) {
     fun animateLock(lock: LockResult) {
         val now = SystemClock.uptimeMillis()
         landings.add(LandingEffect(lock,now))
-        val waves=lock.waves.ifEmpty { listOf(lock.rows) }
-        waves.filter { it.isNotEmpty() }.forEachIndexed { index,rows ->
-            // Bound particle density when gravity clears many rows at once.
-            rows.chunked(4).forEachIndexed { batch,group -> clears.add(LineClearEffect(group,now+(index+batch)*140L)) }
+        if (lock.cascade.isNotEmpty()) {
+            cascade=lock.cascade; cascadeStarted=now; announcedFrame=-1
+            var offset=110L
+            for (frame in cascade) {
+                frame.rows.chunked(4).forEach { group -> clears.add(LineClearEffect(group,now+offset)) }
+                offset+=frame.durationMs
+            }
+            cascadeDuration=offset
+        } else {
+            val waves=lock.waves.ifEmpty { listOf(lock.rows) }
+            waves.filter { it.isNotEmpty() }.forEachIndexed { index,rows ->
+                rows.chunked(4).forEachIndexed { batch,group -> clears.add(LineClearEffect(group,now+(index+batch)*140L)) }
+            }
         }
         if (lock.piece.shape.special || lock.multiplied) specials.add(SpecialEffect(lock,now))
         invalidate()
     }
     fun clearAnimations() {
         clears.clear(); landings.clear(); specials.clear()
+        cascade=emptyList(); cascadeDuration=0L; announcedFrame=-1
         target = game.active.absoluteCells()
         previous = emptyList(); motionStart = 0L
         invalidate()
@@ -88,12 +124,24 @@ class GameView(context: Context, private val game: Game) : View(context) {
         for (y in 0..20) canvas.drawLine(left,top+y*unit,right,top+y*unit,paint)
         canvas.save()
         canvas.clipRect(left,top,right,bottom)
-        for (y in 0 until Game.HEIGHT) for (x in 0 until Game.WIDTH)
-            if (game.occupied(x,y)) {
-                block(canvas,left+x*unit,top+y*unit,unit)
-                if (game.isMultiplier(x,y)) symbol(canvas,"2",left+x*unit,top+y*unit,unit)
+        val replay=cascadeAt(now)
+        if (replay!=null) {
+            val frame=cascade[replay.first]
+            val t=replay.second
+            for (tile in frame.cells) {
+                val x=left+tile.cell.x*unit
+                val y=top+(tile.cell.y+if (tile.cell in frame.falling) t else 0f)*unit
+                block(canvas,x,y,unit)
+                if (tile.multiplier) symbol(canvas,"2",x,y,unit)
             }
-        if (!game.gameOver) {
+        } else {
+            for (y in 0 until Game.HEIGHT) for (x in 0 until Game.WIDTH)
+                if (game.occupied(x,y)) {
+                    block(canvas,left+x*unit,top+y*unit,unit)
+                    if (game.isMultiplier(x,y)) symbol(canvas,"2",left+x*unit,top+y*unit,unit)
+                }
+        }
+        if (!game.gameOver && replay==null) {
             if (game.ghost() != game.active) game.ghost().absoluteCells().forEach {
                 val x = left+it.x*unit; val y = top+it.y*unit
                 paint.style = Paint.Style.STROKE; paint.color = Color.GRAY
@@ -152,11 +200,11 @@ class GameView(context: Context, private val game: Game) : View(context) {
         label("LOCK",19f)
         paint.color = Color.LTGRAY
         canvas.drawRect(side,top+19.3f*unit,side+3.9f*unit,top+19.6f*unit,paint)
-        if (game.grounded) {
+        if (game.grounded && replay==null) {
             paint.color = Color.BLACK
             canvas.drawRect(side,top+19.3f*unit,side+3.9f*unit*game.lockProgress,top+19.6f*unit,paint)
         }
-        if (clears.isNotEmpty() || landings.isNotEmpty() || specials.isNotEmpty() || now-motionStart < 75)
+        if (isSettling(now) || clears.isNotEmpty() || landings.isNotEmpty() || specials.isNotEmpty() || now-motionStart < 75)
             postInvalidateOnAnimation()
     }
 

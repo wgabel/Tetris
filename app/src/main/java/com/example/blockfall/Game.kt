@@ -43,7 +43,7 @@ enum class GameEvent { NONE, MOVE, ROTATE, HOLD, LOCK, CLEAR, GAME_OVER }
 /** Result of locking a piece, including the coordinates before row compaction. */
 data class LockResult(val piece: Piece, val rows: List<Int>, val dropDistance: Int,
                       val destroyed: List<Cell> = emptyList(), val waves: List<List<Int>> = emptyList(),
-                      val multiplied: Boolean = false)
+                      val multiplied: Boolean = false, val cascade: List<CascadeFrame> = emptyList())
 
 /** Pure game rules. Time is supplied by the caller, so lock delay is deterministic. */
 class Game(private val random: Random = Random.Default) {
@@ -263,12 +263,22 @@ class Game(private val random: Random = Random.Default) {
         }
         locked.absoluteCells().forEach { board[it.y][it.x] = true }
         val destroyed = activateSpecial(locked)
+        val individual = locked.shape == Shape.GRAVITY
+        val settles = individual || locked.shape in listOf(Shape.BOMB,Shape.DRILL,Shape.LIGHTNING)
+        val cascade = mutableListOf<CascadeFrame>()
         val waves = mutableListOf<List<Int>>()
         var multiplied = false
         var chain = 1
         while (true) {
-            val bonus = (0 until HEIGHT).any { y -> board[y].all { it } && multipliers[y].any { it } }
-            val removed = clearRows()
+            val full = (0 until HEIGHT).filter { y -> board[y].all { it } }
+            val bonus = full.any { y -> multipliers[y].any { it } }
+            if (settles && full.isNotEmpty()) cascade.add(CascadeFrame(settledCells(), rows=full))
+            // Preserve classic row shifting; ability-driven clears remove rows in place
+            // so newly detached fragments can visibly fall in subsequent steps.
+            val removed = if (settles) {
+                for (y in full) { board[y].fill(false); multipliers[y].fill(false) }
+                full
+            } else clearRows()
             if (removed.isNotEmpty()) {
                 waves.add(removed)
                 var count = removed.size
@@ -283,10 +293,14 @@ class Game(private val random: Random = Random.Default) {
                 if (mode == GameMode.ARCADE) energy = (energy + removed.size).coerceAtMost(100)
                 chain++
             }
-            if (locked.shape != Shape.GRAVITY || !fallUnsupportedOneCell()) break
+            if (!settles) break
+            val falling = CascadePhysics.falling(board,individual)
+            if (falling.isEmpty()) break
+            cascade.add(CascadeFrame(settledCells(),falling=falling))
+            CascadePhysics.move(board,multipliers,falling)
         }
         val removed = waves.flatten()
-        lastLock = LockResult(locked,removed,dropDistance,destroyed,waves,multiplied)
+        lastLock = LockResult(locked,removed,dropDistance,destroyed,waves,multiplied,cascade)
         canHold = true
         spawnFromQueue()
         return when {
@@ -313,19 +327,9 @@ class Game(private val random: Random = Random.Default) {
         return destroyed
     }
 
-    /** Bottom-up pass moves each unsupported cell at most one step, preserving markers.
-     * Each pass either lowers blocks or ends, and clears reduce the total number of blocks.
-     */
-    private fun fallUnsupportedOneCell(): Boolean {
-        var changed=false
-        for (y in HEIGHT-2 downTo 0) for (x in 0 until WIDTH) {
-            if (board[y][x] && !board[y+1][x]) {
-                board[y+1][x]=true; board[y][x]=false
-                multipliers[y+1][x]=multipliers[y][x]; multipliers[y][x]=false
-                changed=true
-            }
-        }
-        return changed
+    private fun settledCells(): List<SettledCell> = buildList {
+        for (y in 0 until HEIGHT) for (x in 0 until WIDTH)
+            if (board[y][x]) add(SettledCell(Cell(x,y),multipliers[y][x]))
     }
 
     private fun clearRows(): List<Int> {

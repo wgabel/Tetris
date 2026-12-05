@@ -35,6 +35,13 @@ class MainActivity : Activity() {
     private var music: MediaPlayer? = null
     private var running = false
     private var lastTick = 0L
+    private var cascadeWasPlaying=false
+    private fun playCascadeSounds(now: Long) {
+        val waves=board.advanceCascade(now)
+        if (!soundEnabled) return
+        val sound=sounds[GameEvent.CLEAR] ?: return
+        for (wave in waves) audio.play(sound,.55f,.55f,1,0,(1f+.15f*(wave-1)).coerceAtMost(2f))
+    }
     private val held = mutableMapOf<Button,Runnable>()
     private var gameOverDialog: AlertDialog? = null
     private var settingsDialog: AlertDialog? = null
@@ -66,7 +73,11 @@ class MainActivity : Activity() {
             val delta = (now-lastTick).coerceIn(0L,100L)
             lastTick = now
             val wasGrounded = game.grounded
-            dispatch(automatic = true) { game.advance(delta) }
+            val wasSettling = board.isSettling(now)
+            playCascadeSounds(now)
+            if (!wasSettling && !cascadeWasPlaying) dispatch(automatic = true) { game.advance(delta) }
+            cascadeWasPlaying = wasSettling
+            updateSpecialButton()
             if (wasGrounded || game.grounded) board.invalidate()
             if (running && !game.gameOver) {
                 if (now-lastSave >= 5000) saveSession()
@@ -189,7 +200,7 @@ class MainActivity : Activity() {
             root.addView(energyBar,LinearLayout.LayoutParams(-1,dp(7)).apply { setMargins(dp(2),dp(2),dp(2),0) })
             specialButton=Button(this).apply {
                 styleButton(this); textSize=13f
-                setOnClickListener { if (running && game.specialReady) showSpecialChoice() }
+                setOnClickListener { if (running && !board.isSettling() && game.specialReady) showSpecialChoice() }
             }
             root.addView(specialButton,LinearLayout.LayoutParams(-1,dp(49)).apply { setMargins(dp(2),dp(3),dp(2),0) })
             updateSpecialButton()
@@ -199,7 +210,7 @@ class MainActivity : Activity() {
     private fun updateSpecialButton() {
         energyBar?.progress=game.energy.coerceAtMost(Game.ENERGY_COST)
         specialButton?.apply {
-            isEnabled=game.specialReady
+            isEnabled=game.specialReady && !board.isSettling()
             alpha=if (isEnabled) 1f else .65f
             text=when {
                 game.pendingSpecial!=null -> "NEXT SPECIAL: "+game.pendingSpecial!!.name
@@ -272,6 +283,7 @@ class MainActivity : Activity() {
     private fun stopHeld(button: Button) { held.remove(button)?.let { handler.removeCallbacks(it) }; button.isPressed=false }
     private fun stopAllHeld() { held.keys.toList().forEach { stopHeld(it) } }
     private fun dispatch(automatic: Boolean = false, action: () -> GameEvent) {
+        if (board.isSettling()) return
         val old = game.active
         val oldId = game.pieceId
         val event = action()
@@ -281,6 +293,9 @@ class MainActivity : Activity() {
         updateSpecialButton()
         if (lock != null) {
             board.animateLock(lock)
+            cascadeWasPlaying=board.isSettling()
+            if (cascadeWasPlaying) stopAllHeld()
+            updateSpecialButton()
             if (haptics) board.performHapticFeedback(if (lock.rows.isNotEmpty() || lock.dropDistance>0)
                 HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)
         }
@@ -294,11 +309,21 @@ class MainActivity : Activity() {
         if (event == GameEvent.GAME_OVER) {
             stopLoop()
             screen=Screen.PAUSED
-            gameOverDialog = AlertDialog.Builder(this).setTitle("GAME OVER")
-                .setMessage("Score: ${game.score}\nLines: ${game.lines}")
-                .setCancelable(false).setPositiveButton("PLAY AGAIN") { _,_ -> newGame() }
-                .setNegativeButton("MAIN MENU") { _,_ -> showMenu() }.show()
+            finishGameOver()
         }
+    }
+    private fun finishGameOver() {
+        if (!resumed || !game.gameOver || screen!=Screen.PAUSED || gameOverDialog?.isShowing==true) return
+        val now=SystemClock.uptimeMillis()
+        playCascadeSounds(now)
+        if (board.isSettling(now)) {
+            handler.postDelayed({ finishGameOver() },38L)
+            return
+        }
+        gameOverDialog = AlertDialog.Builder(this).setTitle("GAME OVER")
+            .setMessage("Score: ${game.score}\nLines: ${game.lines}")
+            .setCancelable(false).setPositiveButton("PLAY AGAIN") { _,_ -> newGame() }
+            .setNegativeButton("MAIN MENU") { _,_ -> showMenu() }.show()
     }
     private fun saveSession() {
         highScore=maxOf(highScore,game.score)
@@ -390,6 +415,7 @@ class MainActivity : Activity() {
     }
     private fun startLoop() {
         running=true; lastTick=SystemClock.uptimeMillis()
+        cascadeWasPlaying=board.isSettling(lastTick)
         handler.removeCallbacks(tick); handler.postDelayed(tick,16); if (musicEnabled) music?.start()
     }
     private fun stopLoop() {
@@ -397,6 +423,7 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume(); resumed=true; audio.autoResume()
+        if (game.gameOver && screen==Screen.PAUSED) finishGameOver()
         if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PAUSED) showPause()
         else if (!settingsOpen && specialDialog==null && !game.gameOver && screen==Screen.PLAYING) startLoop()
     }
