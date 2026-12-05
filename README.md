@@ -15,6 +15,9 @@ Three-piece preview, seven-piece bag, ghost landing, 500 ms lock delay with at m
 ## Feedback
 75 ms piece tween, landing particles, hard-drop trail, graduated monochrome row bursts, optional screen shake for three/four lines, optional landing haptics, and original chiptune audio. Music, sound effects, shake, haptics and repeat speed settings persist.
 
+## Soundtrack
+An original 32-bar, 150 BPM tracker-style loop (51.2 seconds) is synthesized by `tools/tracker_music.py`. It has a recurring pulse-wave hook, contrasting high-register section, syncopated octave bass, fast chord arpeggios, offbeat stabs, synthesized kick/snare/hi-hats and a loop-wrapped echo. It uses no samples or external music dependencies. The existing sound effects and independent audio settings are unchanged. The generator validates the loop length and signal levels during CI.
+
 ## Session and menu
 The app starts in a main menu with New Game, Continue (if saved), Settings and the personal best. A checkpoint is saved after every lock or hold, every five seconds during play, and when pausing or backgrounding. Game over clears the checkpoint but retains the best score. Checkpoints include the current board, piece, hold, upcoming queue, remaining bag and timers. A new random bag is generated normally after the saved bag is exhausted. No account or network is required.
 
